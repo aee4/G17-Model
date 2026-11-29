@@ -33,6 +33,18 @@ test Dice) is no longer offered in the interface; its loader (`checkpoint_exp25.
 and validation notes stay in the repository so a comparison mode can return when
 a newer model is ready to test against the current one.
 
+**Crop-and-refine second stage.** After the ensemble, the app takes the largest
+predicted region, pads its bounding box by 25% per side, crops that box from the
+scan at 512 px, and runs three refiner networks on the crop (U-Net++ ResNet-34,
+U-Net++ ConvNeXt-Tiny, U-Net MiT-B2; each with mirror TTA). Inside the box the
+mask is the average of the refiners and the ensemble; outside it is unchanged.
+On the 266 held-out test scans this raises Dice from 89.06% to **89.51%**
+(+0.45, paired bootstrap 95% CI +0.09 to +0.75). It adds about 1 s per scan on
+CPU. The refiners load from `final_refine/` in the same Hugging Face repository
+at a pinned revision (`refine.py`), with SHA-256 checks; set `G17_REFINE=0` to
+switch the stage off, or `G17_REFINE_DIR` to load them from a local folder. The
+**Check** flag is still computed on the first-stage ensemble.
+
 Each scan also gets quality signals (agreement between the three models' masks,
 uncertain-boundary ratio, number of regions). A **Check** flag marks scans whose
 signals fall outside the range where the ensemble was reliable; the rule is

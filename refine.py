@@ -27,7 +27,7 @@ from scipy.ndimage import label
 
 REFINE_REPOSITORY = "aee4/G17-BUS-Segmentation"
 REFINE_SUBFOLDER = "final_refine"
-REFINE_REVISION = None          # set to the upload commit of final_refine/ once it is published
+REFINE_REVISION = "37888c741709b398c0a9bba78f2f60ca361dbf1a"   # upload commit of final_refine/ (2026-11-29)
 LOCAL_DIR_ENV = "G17_REFINE_DIR"
 ENABLE_ENV = "G17_REFINE"
 EVAL = 256
