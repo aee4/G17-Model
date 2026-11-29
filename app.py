@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+import logging
 from pathlib import Path
 
 from workspace_ui import ProcessingState, processing_html, header_html
@@ -77,8 +78,18 @@ def load_model(_on_load=None):
 
 @st.cache_resource(show_spinner=False)
 def load_refiners():
-    """Second-stage refiners (crop-and-refine); None when switched off or not published yet."""
-    return refine.load_refiners() if refine.refinement_enabled() else None
+    """Second-stage refiners (crop-and-refine); None when switched off, not published, or unavailable.
+
+    A download or checksum failure must not take the app down: segmentation then runs on the
+    first-stage ensemble alone and the failure is logged.
+    """
+    if not refine.refinement_enabled():
+        return None
+    try:
+        return refine.load_refiners()
+    except Exception as exc:  # network outage, checksum mismatch, missing file
+        logging.getLogger(__name__).warning("Crop-and-refine stage unavailable, using stage 1 only: %s", exc)
+        return None
 
 
 AMBER = (233, 164, 72)
