@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+import logging
 from pathlib import Path
 
 from workspace_ui import ProcessingState, processing_html, header_html
@@ -12,6 +13,7 @@ import torch
 from PIL import Image
 
 import checkpoint
+import refine
 from checkpoint import MODEL_BRANCH, MODEL_LABEL, MODEL_REPOSITORY, MODEL_REVISION
 from preprocessing import preprocess_ultrasound
 from uncertainty import needs_review, quality_signals
@@ -74,6 +76,22 @@ def load_model(_on_load=None):
     return model_resource().get(MODEL["loader"], _on_load)
 
 
+@st.cache_resource(show_spinner=False)
+def load_refiners():
+    """Second-stage refiners (crop-and-refine); None when switched off, not published, or unavailable.
+
+    A download or checksum failure must not take the app down: segmentation then runs on the
+    first-stage ensemble alone and the failure is logged.
+    """
+    if not refine.refinement_enabled():
+        return None
+    try:
+        return refine.load_refiners()
+    except Exception as exc:  # network outage, checksum mismatch, missing file
+        logging.getLogger(__name__).warning("Crop-and-refine stage unavailable, using stage 1 only: %s", exc)
+        return None
+
+
 AMBER = (233, 164, 72)
 
 
@@ -100,7 +118,7 @@ def _preprocess_single(file, preprocess=None):
     return processed
 
 
-def run_batch_inference(uploaded_files, model, stage_callback=None, preprocess=None):
+def run_batch_inference(uploaded_files, model, stage_callback=None, preprocess=None, refiners=None):
     """Preprocess all images concurrently, execute a single batched forward pass, and store probability maps."""
     if stage_callback:
         stage_callback("enhancing")
@@ -124,6 +142,8 @@ def run_batch_inference(uploaded_files, model, stage_callback=None, preprocess=N
     results = []
     for i, item in enumerate(processed_items):
         prob_map_256 = probabilities[i, 0].detach().cpu().numpy()
+        if refiners is not None:   # sharpen the outline with the crop-and-refine stage (Check flag stays on stage 1)
+            prob_map_256 = refine.refine_probability(item["original"], prob_map_256, refiners)
         h, w = item["original_size"]
         prob_map = cv2.resize(prob_map_256, (w, h), interpolation=cv2.INTER_LINEAR)
         # Quality signals use the model grid and the calibrated 0.5 cut-off, independent of the slider.
@@ -252,7 +272,7 @@ if run_button:
             try:
                 model = load_model(_on_load=present_stage)
                 batch_data = run_batch_inference(accepted_files, model, stage_callback=present_stage,
-                                                 preprocess=MODEL["preprocess"])
+                                                 preprocess=MODEL["preprocess"], refiners=load_refiners())
                 prepared = compute_derived_results(batch_data, st.session_state.get("threshold", .5))
                 st.session_state["raw_batch_data"] = batch_data
                 present_stage("complete")
