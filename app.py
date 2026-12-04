@@ -153,7 +153,6 @@ def run_batch_inference(uploaded_files, model, stage_callback=None, preprocess=N
         member_probabilities = output["member_probabilities"]
     rule = getattr(model, "review_rule", None)
     rule = rule if isinstance(rule, dict) else None   # only a calibrated rule (dict) can flag scans
-    rule_note = review_rule_note(rule, getattr(model, "info", None), getattr(model, "agreement_views", "members"))
 
     if stage_callback:
         stage_callback("preparing")
@@ -175,7 +174,6 @@ def run_batch_inference(uploaded_files, model, stage_callback=None, preprocess=N
                 "original_size": (h, w),
                 "signals": signals,
                 "review": bool(needs_review(signals, rule)) if rule else None,
-                "rule_note": rule_note,
             }
         )
 
@@ -292,6 +290,10 @@ if run_button:
                 model = load_model(_on_load=present_stage)
                 batch_data = run_batch_inference(accepted_files, model, stage_callback=present_stage,
                                                  preprocess=MODEL["preprocess"], refiners=load_refiners())
+                rule_note = review_rule_note(getattr(model, "review_rule", None), getattr(model, "info", None),
+                                             getattr(model, "agreement_views", "members"))
+                for item in batch_data:
+                    item["rule_note"] = rule_note
                 prepared = compute_derived_results(batch_data, st.session_state.get("threshold", .5))
                 st.session_state["raw_batch_data"] = batch_data
                 present_stage("complete")
