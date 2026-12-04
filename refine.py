@@ -1,14 +1,15 @@
 """Crop-and-refine (second stage) for the G17 final ensemble.
 
-The first-stage ensemble outlines the lesion at 256 x 256. Three refiners then look again at a crop around that
-outline, taken from the scan resized to 512 x 512, and their answer is averaged with the first stage inside the box.
+The first stage outlines the lesion at 256 x 256. The refiner (U-Net with a MiT-B2 encoder; earlier releases averaged
+three) then looks again at a crop around that outline, taken from the scan resized to 512 x 512, and its answer is
+averaged with the first stage inside the box.
 This mirrors the research code exactly (g17core.refine_multi, mode "avg"):
 
     stage-1 probability >= 0.5 -> largest connected component -> bounding box padded by 25% per side ->
     crop the 512-px scan at that box (coordinates x2) -> resize to 256 x 256 -> each refiner with flip TTA, mean ->
     resize back into the box -> inside the box: 0.5 * refiners + 0.5 * stage 1; outside: stage 1 unchanged.
 
-Weights and config come from the final_refine/ folder of a pinned Hugging Face revision, or from the folder named by
+Weights and config come from the final_small_kd_refine/ folder (float16) of a pinned Hugging Face revision, or from the folder named by
 G17_REFINE_DIR. Set G17_REFINE=0 to switch refinement off.
 """
 import hashlib
@@ -26,8 +27,8 @@ from safetensors.torch import load_file
 from scipy.ndimage import label
 
 REFINE_REPOSITORY = "aee4/G17-BUS-Segmentation"
-REFINE_SUBFOLDER = "final_refine"
-REFINE_REVISION = "37888c741709b398c0a9bba78f2f60ca361dbf1a"   # upload commit of final_refine/ (2026-11-29)
+REFINE_SUBFOLDER = "final_small_kd_refine"   # previous: final_refine/ (3 refiners) @ 37888c74…
+REFINE_REVISION = "47acb8c91f554aa695d2dec7838b36b3de1869cf"   # upload commit of final_small_kd/ + final_small_kd_refine/
 LOCAL_DIR_ENV = "G17_REFINE_DIR"
 ENABLE_ENV = "G17_REFINE"
 EVAL = 256
@@ -84,7 +85,7 @@ def load_refiners():
         unexpected = sorted(weights.keys() - set(model.state_dict()))
         if missing or unexpected:
             raise RuntimeError(f"{name} key mismatch: missing={missing[:5]}, unexpected={unexpected[:5]}")
-        model.load_state_dict(weights, strict=True)
+        model.load_state_dict(weights, strict=True)   # float16 files are cast into the float32 model here
         members.append(model.eval())
     return Refiners(members, config).eval()
 

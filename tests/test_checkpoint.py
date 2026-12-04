@@ -19,11 +19,11 @@ from uncertainty import needs_review, quality_signals
 RULE = {"metric": "agreement", "direction": "below", "threshold": 0.9}
 
 
-def write_bundle(directory, mutate=None, members=2):
+def write_bundle(directory, mutate=None, members=2, views=None, half=False):
     names, hashes = [], {}
     for i in range(members):
         model = smp.UnetPlusPlus(encoder_name="resnet34", encoder_weights=None, in_channels=1, classes=1)
-        state = {k: v.contiguous() for k, v in model.state_dict().items()}
+        state = {k: (v.half() if half and v.is_floating_point() else v).contiguous() for k, v in model.state_dict().items()}
         if mutate and i == 0:
             state = mutate(state)
         name = f"member_{i}.safetensors"
@@ -32,6 +32,8 @@ def write_bundle(directory, mutate=None, members=2):
         hashes[name] = hashlib.sha256((Path(directory) / name).read_bytes()).hexdigest()
     config = dict(architectures=["UnetPlusPlus"], encoder_name="resnet34", in_channels=1, classes=1,
                   image_size=256, members=names, sha256=hashes, review_rule=RULE)
+    if views:
+        config["agreement_views"] = views
     (Path(directory) / "config.json").write_text(json.dumps(config), encoding="utf-8")
     return config
 
@@ -77,6 +79,33 @@ class CheckpointTests(unittest.TestCase):
                     (Path(directory) / "config.json").write_text(json.dumps(bad))
                     with self.assertRaises(ValueError):
                         load_checkpoint()
+
+
+    def test_single_network_uses_flip_views(self):
+        torch.manual_seed(0)
+        net = torch.nn.Conv2d(1, 1, 3, padding=1)
+        x = torch.randn(2, 1, 32, 32)
+        out = SegmentationEnsemble([net], RULE, {}, agreement_views="flip")(pixel_values=x)
+        self.assertEqual(tuple(out["member_probabilities"].shape), (2, 2, 32, 32))
+        mirrored = torch.flip(torch.sigmoid(net(torch.flip(x, [-1]))), [-1])
+        torch.testing.assert_close(out["member_probabilities"][:, 1], mirrored[:, 0])
+        expected = SegmentationEnsemble([net], RULE, {})(pixel_values=x)["probabilities"]
+        torch.testing.assert_close(out["probabilities"], expected)   # same mask as plain flip-averaging
+
+    def test_single_member_float16_bundle_loads_with_flip_views(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {checkpoint.LOCAL_DIR_ENV: directory}):
+            write_bundle(directory, members=1, views="flip", half=True)
+            model = load_checkpoint()
+            self.assertEqual(model.agreement_views, "flip")
+            self.assertTrue(all(p.dtype == torch.float32 for p in model.parameters()))
+            out = model(pixel_values=torch.zeros(1, 1, 64, 64))
+            self.assertEqual(tuple(out["member_probabilities"].shape), (1, 2, 64, 64))
+
+    def test_single_member_without_flip_views_is_rejected(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {checkpoint.LOCAL_DIR_ENV: directory}):
+            write_bundle(directory, members=1)
+            with self.assertRaises(ValueError):   # one member alone has nothing to compare
+                load_checkpoint()
 
 
 class QualitySignals(unittest.TestCase):
