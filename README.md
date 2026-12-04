@@ -20,37 +20,41 @@ Local CSS and bundled SVG assets require no animation service or CDN. See
 Streamlit usage telemetry is disabled. Do not upload identifiable patient data.
 
 This Streamlit application demonstrates breast-lesion segmentation with the
-**G17 final model: a 3-member U-Net++ (ImageNet ResNet-34 encoder) ensemble**.
-Each member averages the scan and its mirror image; the app averages the three
-probability maps. Internal test Dice (266 held-out scans from BUS-BRA, BUSI and
-BUS-UCLM): **89.06%**, not clinical accuracy. The members were trained with Focal
+**G17 small model: one U-Net++ (ImageNet ResNet-34 encoder) distilled from the
+earlier 3-member ensemble, followed by a MiT-B2 crop-and-refine stage**. The
+network averages the scan and its mirror image. It was trained to copy the
+ensemble's output (knowledge distillation, teacher weight 0.9) with Focal
 Tversky loss and scanner-appearance augmentation on BUS-BRA, BUSI, BUS-UCLM and
-BrEaST. Input is the grayscale scan resized to 256 × 256; there is no despeckling
-or CLAHE step.
+BrEaST. Internal test Dice (266 held-out scans from BUS-BRA, BUSI and BUS-UCLM):
+**89.40%** with the refiner, against 89.51% for the previous app (3-member
+ensemble + 3 refiners): −0.11, paired bootstrap 95% CI −0.74 to +0.58. That is
+not clinical accuracy. Weights are stored in float16: about **102 MB** in total,
+down from 634 MB. Input is the grayscale scan resized to 256 × 256; there is no
+despeckling or CLAHE step.
 
-The app runs only this ensemble. The earlier Exp-25 AMFU-Net (82.76% internal
+The app runs only this model. The previous ensemble (`final/` + `final_refine/`) stays on Hugging Face. The earlier Exp-25 AMFU-Net (82.76% internal
 test Dice) is no longer offered in the interface; its loader (`checkpoint_exp25.py`)
 and validation notes stay in the repository so a comparison mode can return when
 a newer model is ready to test against the current one.
 
-**Crop-and-refine second stage.** After the ensemble, the app takes the largest
-predicted region, pads its bounding box by 25% per side, crops that box from the
-scan at 512 px, and runs three refiner networks on the crop (U-Net++ ResNet-34,
-U-Net++ ConvNeXt-Tiny, U-Net MiT-B2; each with mirror TTA). Inside the box the
-mask is the average of the refiners and the ensemble; outside it is unchanged.
-On the 266 held-out test scans this raises Dice from 89.06% to **89.51%**
-(+0.45, paired bootstrap 95% CI +0.09 to +0.75). It adds about 1 s per scan on
-CPU. The refiners load from `final_refine/` in the same Hugging Face repository
-at a pinned revision (`refine.py`), with SHA-256 checks; set `G17_REFINE=0` to
-switch the stage off, or `G17_REFINE_DIR` to load them from a local folder. The
-**Check** flag is still computed on the first-stage ensemble.
+**Crop-and-refine second stage.** After the first stage, the app takes the
+largest predicted region, pads its bounding box by 25% per side, crops that box
+from the scan at 512 px, and runs a U-Net with a MiT-B2 encoder on the crop (with
+mirror TTA). Inside the box the mask is the average of the refiner and the first
+stage; outside it is unchanged. It adds well under a second per scan on CPU. The
+refiner loads from `final_small_kd_refine/` in the same Hugging Face repository at
+a pinned revision (`refine.py`), with SHA-256 checks; set `G17_REFINE=0` to switch
+the stage off, or `G17_REFINE_DIR` to load it from a local folder. The **Check**
+flag is computed on the first stage.
 
-Each scan also gets quality signals (agreement between the three models' masks,
-uncertain-boundary ratio, number of regions). A **Check** flag marks scans whose
-signals fall outside the range where the ensemble was reliable; the rule is
-calibrated on the held-out test set and shipped with the weights
-(`review_rule` in `config.json`). It highlights likely weak segmentations but
-will miss some and flag some good ones.
+Each scan also gets quality signals (agreement, uncertain-boundary ratio, number
+of regions). With one network there is no ensemble to compare, so **agreement**
+compares the outline drawn for the scan with the one drawn for its mirror image
+(`agreement_views: "flip"` in `config.json`). A **Check** flag marks scans with
+low agreement or an empty mask; the threshold is calibrated on the held-out test
+set and shipped with the weights (`review_rule`): with agreement below 95.14% it flagged 12.0% of the 266 test scans and caught 6 of 8 failed outlines (Dice < 50%); flagged scans averaged 73.2% Dice against 91.6% for the rest (the old 3-model rule: 12%, 7 of 8). It highlights
+likely weak segmentations but will miss some and flag some good ones, and the
+threshold should be confirmed on a fresh cohort.
 
 Weights load from a pinned Hugging Face revision (`checkpoint.py`) with SHA-256
 checks and strict key matching, or from a local folder set in `G17_MODEL_DIR`.

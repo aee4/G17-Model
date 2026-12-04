@@ -21,7 +21,7 @@ from modality_check import load_modality_check, screen_uploads
 
 
 # The deployed model. The loader is looked up at call time so tests can patch the module.
-MODEL = dict(label="G17 final (U-Net++ ensemble)", dice="89.06%",
+MODEL = dict(label="G17 small (distilled U-Net++ + MiT-B2 refiner)", dice="89.40%",
              loader=lambda: checkpoint.load_checkpoint(), preprocess=preprocess_ultrasound)
 
 # Plain-language labels shown by default. Raw values stay available under "Advanced details".
@@ -47,10 +47,27 @@ def status_text(item):
     if item.get("review") is None:
         return None, ""
     if not item["review"]:
-        return "Reliable", "The three models agree closely on this outline."
+        return "Reliable", "The model gives a consistent outline for this scan."
     if item["signals"]["area_fraction"] == 0:
         return "Check", "No lesion was found. Look at the scan yourself."
-    return "Check", "The three models disagree on where the lesion edge is. Look at the outline closely."
+    return "Check", "The model is unsure where the lesion edge is. Look at the outline closely."
+
+
+AGREEMENT_HELP = ("Dice overlap between the outline the model draws for the scan and the one it draws for the mirrored "
+                  "scan (with an ensemble: the mean overlap between its members' outlines).")
+
+
+def review_rule_note(rule, info, views="members"):
+    """Plain-language Check rule, built from the calibration shipped with the weights (None without a rule)."""
+    if not isinstance(rule, dict):
+        return None
+    what = "the scan and mirrored-scan outlines agree less than" if views == "flip" else "model agreement is below"
+    note = f"Check rule: flag when {what} {rule['threshold'] * 100:.2f}% or the mask is empty (both at the 0.50 cut-off)."
+    cal = info.get("review_rule_calibration") if isinstance(info, dict) else None
+    if isinstance(cal, dict) and cal.get("flagged_pct") is not None and cal.get("failures_caught"):
+        note += (f" On {cal.get('test_scans', 266)} held-out test scans it flagged {cal['flagged_pct']}% and caught "
+                 f"{cal['failures_caught']} failed outlines.")
+    return note
 
 
 def clear_analysis():
@@ -81,7 +98,7 @@ def load_refiners():
     """Second-stage refiners (crop-and-refine); None when switched off, not published, or unavailable.
 
     A download or checksum failure must not take the app down: segmentation then runs on the
-    first-stage ensemble alone and the failure is logged.
+    first stage alone and the failure is logged.
     """
     if not refine.refinement_enabled():
         return None
@@ -273,6 +290,10 @@ if run_button:
                 model = load_model(_on_load=present_stage)
                 batch_data = run_batch_inference(accepted_files, model, stage_callback=present_stage,
                                                  preprocess=MODEL["preprocess"], refiners=load_refiners())
+                rule_note = review_rule_note(getattr(model, "review_rule", None), getattr(model, "info", None),
+                                             getattr(model, "agreement_views", "members"))
+                for item in batch_data:
+                    item["rule_note"] = rule_note
                 prepared = compute_derived_results(batch_data, st.session_state.get("threshold", .5))
                 st.session_state["raw_batch_data"] = batch_data
                 present_stage("complete")
@@ -337,11 +358,10 @@ with st.container(key="inspection_workspace"):
             st.metric("Mean probability inside the mask",
                       f"{item['mean_conf'] * 100:.1f}%" if item["lesion_detected"] else "No lesion found")
             if item.get("review") is not None:
-                st.metric("Model agreement", f"{item['signals']['agreement'] * 100:.1f}%",
-                          help="Mean Dice overlap between the three ensemble members' masks.")
+                st.metric("Model agreement", f"{item['signals']['agreement'] * 100:.1f}%", help=AGREEMENT_HELP)
                 st.metric("Separate regions", f"{item['signals']['components']}")
-                st.caption("Check rule: flag when model agreement is below 93.57% or the mask is empty (both at the "
-                           "0.50 cut-off). On 266 held-out test scans it flagged 12% and caught 7 of 8 failed outlines.")
+                if item.get("rule_note"):
+                    st.caption(item["rule_note"])
 
         with viewer:
             outline_tab, original_tab = st.tabs(["Outline", "Original"])
@@ -376,13 +396,14 @@ if st.session_state.get("skipped_files"):
 with st.container(key="technical_details"):
     with st.expander("Model & research information"):
         st.write(f"**Deployed: {MODEL_LABEL}**")
-        st.write("Internal test Dice (266 held-out scans, BUS-BRA · BUSI · BUS-UCLM): **89.06%**. "
-                 "This is not clinical accuracy.")
-        st.caption("Three U-Net++ models (ImageNet ResNet-34 encoder) trained with Focal Tversky loss and "
-                   "scanner-appearance augmentation on BUS-BRA, BUSI, BUS-UCLM and BrEaST. Each model averages the "
-                   "image and its mirror; the app averages the three. Input: grayscale 256 × 256, no despeckling. "
-                   "Strict safetensors loading with SHA-256 checks. The Check flag uses a rule calibrated on the "
-                   "held-out test set; it highlights likely weak segmentations but will miss some and flag some good ones.")
+        st.write(f"Internal test Dice (266 held-out scans, BUS-BRA · BUSI · BUS-UCLM): **{MODEL['dice']}** with the "
+                 "refiner. This is not clinical accuracy.")
+        st.caption("One U-Net++ (ImageNet ResNet-34 encoder) distilled from the earlier three-model ensemble, trained "
+                   "with Focal Tversky loss and scanner-appearance augmentation on BUS-BRA, BUSI, BUS-UCLM and BrEaST. "
+                   "It averages the image and its mirror; a MiT-B2 refiner then redraws the outline on a crop around "
+                   "the lesion. Weights are stored in float16 (about 102 MB in total). Input: grayscale 256 × 256, no "
+                   "despeckling. Strict safetensors loading with SHA-256 checks. The Check flag uses a rule calibrated on "
+                   "the held-out test set; it highlights likely weak segmentations but will miss some and flag some good ones.")
         st.text(f"Repository: {MODEL_REPOSITORY}\nRevision: {MODEL_REVISION}\nExperiment branch: {MODEL_BRANCH}")
         st.caption("ModalityScan checks original images before any preprocessing. Its acceptance policy and calibration "
                    "are fixed. Open-set rejection is unmeasured. No reflection padding is applied at inference.")
